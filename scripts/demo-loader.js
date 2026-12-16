@@ -19,15 +19,12 @@
         if (window.__MEDILAB_SUITE_LOADED__) return;
         if (document.getElementById('medilab-suite-demo-script')) return;
 
-        const isSubpage = /\/pages\//i.test(window.location.pathname);
         const script = document.createElement('script');
         script.id = 'medilab-suite-demo-script';
-        script.src = isSubpage
-            ? '../userscripts/medilab-suite.user.js'
-            : 'userscripts/medilab-suite.user.js';
+        script.src = 'https://cdn.jsdelivr.net/gh/evar-7/Lab-Suite-MVP@main/userscripts/medilab-suite.user.js';
         script.onload = updateButtonUI;
         script.onerror = function () {
-            console.error('[Demo Loader] No se pudo cargar userscripts/medilab-suite.user.js');
+            console.error('[Demo Loader] No se pudo cargar medilab-suite.user.js desde CDN');
             localStorage.removeItem(STORAGE_KEY);
             updateButtonUI();
             alert('No se pudo cargar la suite de demostración.');
