@@ -850,7 +850,7 @@
                             <input type="hidden" id="suiteLlamadaId" value="">
                             <div class="suite-form-group">
                                 <label for="suiteLlamadaFecha">Fecha y hora</label>
-                                <input type="text" id="suiteLlamadaFecha" class="suite-form-control" required>
+                                <input type="text" id="suiteLlamadaFecha" class="suite-form-control" disabled>
                             </div>
                             <div class="suite-form-group">
                                 <label for="suiteLlamadaMotivo">Motivo de llamada</label>
@@ -1034,7 +1034,7 @@
         const motivo = document.getElementById('suiteLlamadaMotivo').value.trim();
         const comentarios = document.getElementById('suiteLlamadaComentarios').value.trim();
 
-        if (!fecha || !motivo || !comentarios) {
+        if (!motivo || !comentarios) {
             alert('Por favor completa todos los campos del registro de llamada.');
             return;
         }
@@ -1044,7 +1044,7 @@
             const idNum = Number(idStr);
             const idx = lista.findIndex((item) => Number(item.id) === idNum);
             if (idx !== -1) {
-                lista[idx] = { ...lista[idx], fecha, motivo, comentarios };
+                lista[idx] = { ...lista[idx], motivo, comentarios };
             }
         } else {
             const nuevoId = lista.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0) + 1;
