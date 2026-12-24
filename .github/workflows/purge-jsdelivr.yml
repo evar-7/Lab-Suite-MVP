@@ -1,0 +1,20 @@
+name: Purge jsDelivr Cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'userscripts/**'
+      - 'scripts/**'
+  workflow_dispatch:
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Purge jsDelivr CDN files
+        run: |
+          curl -fsS "https://purge.jsdelivr.net/gh/evar-7/Lab-Suite-MVP@main/userscripts/medilab-suite.user.js"
+          echo ""
+          curl -fsS "https://purge.jsdelivr.net/gh/evar-7/Lab-Suite-MVP@main/scripts/demo-loader.js"
+          echo ""
