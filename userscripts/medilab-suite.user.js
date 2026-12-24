@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MediLab ERP - Suite de Automatización
 // @namespace    https://evar-7.github.io/medilab_erp/
-// @version      1.2.0
+// @version      1.2.1
 // @description  Suite unificada para MediLab ERP: Panel central de botones, Borrado por lotes, Comparador de paquetes, Módulo de registros de llamadas y Modo Oscuro con motor Dark Reader.
 // @author       evar-7
 // @match        *://*/*
@@ -821,11 +821,7 @@
                 const celdas = fila.querySelectorAll('td');
                 if (celdas.length < 4) return;
 
-                const limpiarCelda = (el) => el
-                    ? el.textContent.replace(/<\/?([a-z][a-z0-9]*)\b[^>]*>/gi, '').replace(/\\n/g, '\n').replace(/\\\//g, '/').trim()
-                    : '';
-
-                const fecha = limpiarCelda(celdas[0]);
+                const fecha = limpiarTextoLlamada(celdas[0]?.textContent);
                 if (fecha === '' || fecha.toLowerCase() === 'fecha') return;
 
                 let linkDetalle = '';
@@ -835,15 +831,15 @@
                     const enlaceVer = celdas[4].querySelector('a[href*="/call_records/"]:not([href*="/edit"])');
                     const enlaceEditar = celdas[4].querySelector('a[href*="/edit"]');
 
-                    if (enlaceVer) linkDetalle = enlaceVer.getAttribute('href').replace(/\\/g, '').trim();
-                    if (enlaceEditar) linkEditar = enlaceEditar.getAttribute('href').replace(/\\/g, '').trim();
+                    if (enlaceVer) linkDetalle = enlaceVer.getAttribute('href').replace(/\\|["']/g, '').trim();
+                    if (enlaceEditar) linkEditar = enlaceEditar.getAttribute('href').replace(/\\|["']/g, '').trim();
                 }
 
                 registros.push({
                     fecha,
-                    motivo: limpiarCelda(celdas[1]),
-                    usuario: limpiarCelda(celdas[2]),
-                    comentarios: limpiarCelda(celdas[3]),
+                    motivo: limpiarTextoLlamada(celdas[1]?.textContent),
+                    usuario: limpiarTextoLlamada(celdas[2]?.textContent),
+                    comentarios: limpiarTextoLlamada(celdas[3]?.textContent),
                     linkDetalle,
                     linkEditar
                 });
@@ -859,6 +855,33 @@
             console.error('[MediLab Suite] Error de red al consultar llamadas:', err);
             contenedorTabla.innerHTML = '<div class="alert alert-danger text-center">Error de red al intentar obtener los registros.</div>';
         }
+    }
+
+    function limpiarTextoLlamada(texto) {
+        if (texto === null || texto === undefined) return '';
+        // 1. Desescapar primero secuencias de respuestas Rails .js.erb (<\/span>, \", \n)
+        const desescapado = String(texto)
+            .replace(/\\\//g, '/')
+            .replace(/\\"/g, '"')
+            .replace(/\\'/g, "'")
+            .replace(/\\n/g, '\n')
+            .replace(/\\r/g, '')
+            .replace(/\\t/g, ' ')
+            .replace(/<br\s*\/?>/gi, '\n');
+
+        // 2. Parsear HTML para eliminar etiquetas y decodificar entidades
+        const tmp = document.createElement('div');
+        tmp.innerHTML = desescapado;
+        let textoPlano = tmp.textContent || tmp.innerText || '';
+
+        // 3. Segunda pasada por si había etiquetas doblemente escapadas (&lt;span&gt;...&lt;/span&gt;)
+        if (/<\/?[a-z][a-z0-9]*\b[^>]*>/i.test(textoPlano)) {
+            tmp.innerHTML = textoPlano.replace(/<br\s*\/?>/gi, '\n');
+            textoPlano = (tmp.textContent || tmp.innerText || '')
+                .replace(/<\/?([a-z][a-z0-9]*)\b[^>]*>/gi, '');
+        }
+
+        return textoPlano.replace(/\n{3,}/g, '\n\n').trim();
     }
 
     function renderizarTablaLlamadas(registros, clientId) {
@@ -883,12 +906,17 @@
         const tbody = document.getElementById('cuerpo-tabla-llamadas');
 
         registros.forEach((reg) => {
+            const fechaSegura = escaparHtml(limpiarTextoLlamada(reg.fecha));
+            const motivoSeguro = escaparHtml(limpiarTextoLlamada(reg.motivo));
+            const usuarioSeguro = escaparHtml(limpiarTextoLlamada(reg.usuario));
+            const comentariosSeguros = escaparHtml(limpiarTextoLlamada(reg.comentarios)).replace(/\n/g, '<br>');
+
             const tr = document.createElement('tr');
             tr.innerHTML = `
-                <td>${escaparHtml(reg.fecha)}</td>
-                <td>${escaparHtml(reg.motivo)}</td>
-                <td>${escaparHtml(reg.usuario)}</td>
-                <td>${escaparHtml(reg.comentarios)}</td>
+                <td>${fechaSegura}</td>
+                <td>${motivoSeguro}</td>
+                <td>${usuarioSeguro}</td>
+                <td>${comentariosSeguros}</td>
                 <td class="columna-acciones" style="text-align: center;"></td>
             `;
 
@@ -1011,28 +1039,32 @@
             const formulario = dialogEl.querySelector('form');
             if (!formulario || formulario.dataset.tmIntercepted === 'true') return;
             formulario.dataset.tmIntercepted = 'true';
+            // Evitar que rails-ujs / jquery-ujs dispare un XHR duplicado sobre form[data-remote]
+            formulario.removeAttribute('data-remote');
 
             formulario.addEventListener('submit', async function (e) {
                 e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation();
 
                 const baseUrl = window.location.origin;
                 const formData = new FormData(formulario);
                 const actionAttr = formulario.getAttribute('action') || `/clients/${clientId}/call_records`;
                 const urlAccion = actionAttr.startsWith('http') ? actionAttr : `${baseUrl}${actionAttr}`;
 
-                let metodoHttp = 'POST';
-                const inputMethod = formulario.querySelector('input[name="_method"]');
-                if (inputMethod && inputMethod.value) {
-                    metodoHttp = inputMethod.value.toUpperCase();
-                } else if (formulario.method) {
-                    metodoHttp = formulario.method.toUpperCase();
-                }
+                // En Rails (Rack::MethodOverride), formularios multipart con _method=patch/put/delete
+                // deben enviarse por POST manteniendo _method dentro del FormData.
+                const metodoAttr = (formulario.getAttribute('method') || 'post').toUpperCase();
+                const metodoHttp = (metodoAttr === 'GET') ? 'GET' : 'POST';
 
                 const btnSubmit = formulario.querySelector('button[type="submit"], input[type="submit"]');
                 if (btnSubmit) btnSubmit.disabled = true;
 
                 try {
                     const csrfToken = obtenerCsrfToken();
+                    if (csrfToken && !formData.has('authenticity_token')) {
+                        formData.append('authenticity_token', csrfToken);
+                    }
                     const headers = {
                         'X-Requested-With': 'XMLHttpRequest',
                         'Accept': 'text/javascript, application/javascript, application/ecmascript, application/x-ecmascript, */*; q=0.01'
@@ -1075,7 +1107,7 @@
                     alert('Error de red al intentar guardar los cambios.');
                     if (btnSubmit) btnSubmit.disabled = false;
                 }
-            });
+            }, { capture: true });
         }, 100);
     }
 
