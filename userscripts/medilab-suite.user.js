@@ -1,30 +1,41 @@
 // ==UserScript==
-// @name         MediLab ERP - Suite de Automatización (Demo)
+// @name         MediLab ERP - Suite de Automatización
 // @namespace    https://evar-7.github.io/medilab_erp/
-// @version      1.1.0
-// @description  Suite unificada para el sandbox MediLab ERP: Panel central de botones, Borrado por lotes, Comparador de paquetes, Módulo de registros de llamadas y Modo Oscuro con motor Dark Reader.
+// @version      1.2.0
+// @description  Suite unificada para MediLab ERP: Panel central de botones, Borrado por lotes, Comparador de paquetes, Módulo de registros de llamadas y Modo Oscuro con motor Dark Reader.
 // @author       evar-7
+// @match        *://*/*
 // @match        https://evar-7.github.io/medilab_erp/*
 // @match        http://localhost:*/*
 // @match        http://127.0.0.1:*/*
-// @downloadURL  https://evar-7.github.io/medilab_erp/userscripts/medilab-suite.user.js
-// @updateURL    https://evar-7.github.io/medilab_erp/userscripts/medilab-suite.user.js
+// @downloadURL  https://raw.githubusercontent.com/evar-7/Lab-Suite-MVP/main/userscripts/medilab-suite.user.js
+// @updateURL    https://raw.githubusercontent.com/evar-7/Lab-Suite-MVP/main/userscripts/medilab-suite.user.js
 // @require      https://cdn.jsdelivr.net/npm/darkreader@4/darkreader.min.js
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
 // @run-at       document-idle
 // ==/UserScript==
 
 (function () {
     'use strict';
 
+    const pageWindow = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
+
     // Evitar doble ejecución si la suite ya fue cargada (Tampermonkey + cargador demo)
-    if (window.__MEDILAB_SUITE_LOADED__) return;
+    if (window.__MEDILAB_SUITE_LOADED__ || pageWindow.__MEDILAB_SUITE_LOADED__) return;
     window.__MEDILAB_SUITE_LOADED__ = true;
+    pageWindow.__MEDILAB_SUITE_LOADED__ = true;
 
     const STORAGE_PREFIX = 'medilab_suite_';
-    const CALLS_STORAGE_KEY = 'medilab_cliente_llamadas_174546';
+
+    function fetchEnPagina(url, options) {
+        const fnFetch = (pageWindow && typeof pageWindow.fetch === 'function')
+            ? pageWindow.fetch.bind(pageWindow)
+            : window.fetch.bind(window);
+        return fnFetch(url, options);
+    }
 
     // =========================================================================
     // UTILIDADES COMPARTIDAS (compatibles con Tampermonkey y modo demo web)
@@ -85,14 +96,15 @@
     }
 
     function esVistaOrden() {
-        return document.querySelectorAll('tr.order-item-row').length > 0 ||
+        return window.location.pathname.includes('/orders/') ||
+            document.querySelectorAll('tr.order-item-row').length > 0 ||
             Boolean(document.getElementById('modalInfoCliente'));
     }
 
     function esVistaCliente() {
         return document.body.classList.contains('client-page') ||
             /\/pages\/cliente\.html/i.test(window.location.pathname) ||
-            /\/clients\/\d+/i.test(window.location.pathname);
+            /\/clients\/\d+(?:\/follow_ups)?(?:\/|$)/i.test(window.location.pathname);
     }
 
     function puedeMostrarLlamadas() {
@@ -338,8 +350,9 @@
                         data.append('_method', 'delete');
                         if (csrfToken) data.append('authenticity_token', csrfToken);
 
-                        const respuesta = await fetch(item.url, {
+                        const respuesta = await fetchEnPagina(item.url, {
                             method: 'POST',
+                            credentials: 'same-origin',
                             headers: {
                                 'X-CSRF-Token': csrfToken || '',
                                 'X-Requested-With': 'XMLHttpRequest',
@@ -620,459 +633,464 @@
     }
 
     // =========================================================================
-    // MÓDULO 3: REGISTROS DE LLAMADAS GRID (sincronizado con localStorage)
+    // MÓDULO 3: REGISTROS DE LLAMADAS GRID (vía fetch)
     // =========================================================================
-    const LLAMADAS_INICIALES_DEMO = [
-        {
-            id: 1,
-            fecha: '2026-10-19 02:30 PM',
-            motivo: 'Seguimiento venta',
-            usuario: 'USER',
-            comentarios: 'Se confirmó el presupuesto de la orden #1788543 con 15 exámenes de laboratorio.'
-        },
-        {
-            id: 2,
-            fecha: '2026-10-19 05:45 PM',
-            motivo: 'Confirmación de cita',
-            usuario: 'USER',
-            comentarios: 'Paciente confirmó fecha para pago y toma de muestras del presupuesto #1788543.'
-        }
-    ];
-
-    function leerLlamadasSandbox() {
+    function ejecutarScriptEnPagina(codigoJs) {
         try {
-            const raw = localStorage.getItem(CALLS_STORAGE_KEY);
-            if (raw) {
-                const parsed = JSON.parse(raw);
-                if (Array.isArray(parsed)) return parsed;
+            if (pageWindow && typeof pageWindow.eval === 'function') {
+                pageWindow.eval(codigoJs);
+                return;
             }
-        } catch (_) {}
-        return LLAMADAS_INICIALES_DEMO.map((item) => ({ ...item }));
-    }
-
-    function guardarLlamadasSandbox(lista) {
-        localStorage.setItem(CALLS_STORAGE_KEY, JSON.stringify(lista));
-        // Si estamos en pages/cliente.html, sincronizar en vivo con llamadas-manager.js
-        if (window.llamadasManager && typeof window.actualizarTablaLlamadas === 'function') {
-            window.llamadasManager.llamadas = lista;
-            window.actualizarTablaLlamadas();
+        } catch (err) {
+            console.warn('[MediLab Suite] Fallback a etiqueta <script>:', err);
         }
+
+        const scriptEl = document.createElement('script');
+        scriptEl.textContent = codigoJs;
+        (document.head || document.documentElement).appendChild(scriptEl);
+        scriptEl.remove();
     }
 
-    function formatearFechaActualLlamada() {
-        const now = new Date();
-        const pad = (n) => String(n).padStart(2, '0');
-        const horas24 = now.getHours();
-        const ampm = horas24 >= 12 ? 'PM' : 'AM';
-        const horas12 = horas24 % 12 || 12;
-        return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(horas12)}:${pad(now.getMinutes())} ${ampm}`;
+    function obtenerCsrfToken() {
+        const meta = document.querySelector('meta[name="csrf-token"]');
+        return meta ? meta.getAttribute('content') : '';
     }
 
-    function crearEstilosModalesLlamadas() {
-        if (document.getElementById('css-suite-llamadas')) return;
-        const style = document.createElement('style');
-        style.id = 'css-suite-llamadas';
-        style.textContent = `
-            .suite-modal-backdrop {
-                position: fixed;
-                inset: 0;
-                background: rgba(15, 23, 42, 0.52);
-                z-index: 2147483645;
-                display: none;
-                align-items: center;
-                justify-content: center;
-                padding: 16px;
-                font-family: inherit;
-            }
-            .suite-modal-backdrop.open {
-                display: flex;
-            }
-            .suite-modal-card {
-                background: #ffffff;
-                border-radius: 12px;
-                width: 100%;
-                max-width: 780px;
-                max-height: 86vh;
-                display: flex;
-                flex-direction: column;
-                box-shadow: 0 18px 48px rgba(15, 35, 52, 0.28);
-                overflow: hidden;
-                color: #1e293b;
-            }
-            .suite-modal-card.suite-modal-sm {
-                max-width: 500px;
-            }
-            .suite-modal-header {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                padding: 14px 18px;
-                background: #17a2b8;
-                color: #ffffff;
-            }
-            .suite-modal-header.suite-header-success {
-                background: #28a745;
-            }
-            .suite-modal-header h5 {
-                margin: 0;
-                font-size: 15px;
-                font-weight: 700;
-                display: flex;
-                align-items: center;
-                gap: 8px;
-            }
-            .suite-modal-close {
-                background: none;
-                border: none;
-                color: #ffffff;
-                font-size: 22px;
-                line-height: 1;
-                cursor: pointer;
-                padding: 0 4px;
-            }
-            .suite-modal-body {
-                padding: 16px 18px;
-                overflow-y: auto;
-            }
-            .suite-modal-footer {
-                padding: 12px 18px;
-                border-top: 1px solid #e2e8f0;
-                display: flex;
-                justify-content: flex-end;
-                gap: 8px;
-                background: #f8fafc;
-            }
-            .suite-table {
-                width: 100%;
-                border-collapse: collapse;
-                font-size: 13px;
-            }
-            .suite-table th, .suite-table td {
-                border: 1px solid #e2e8f0;
-                padding: 8px 10px;
-                text-align: left;
-                vertical-align: middle;
-            }
-            .suite-table th {
-                background: #f8fafc;
-                font-weight: 700;
-                color: #334155;
-            }
-            .suite-table td.columna-acciones {
-                text-align: center;
-                white-space: nowrap;
-            }
-            .suite-form-group {
-                margin-bottom: 12px;
-            }
-            .suite-form-group label {
-                display: block;
-                font-size: 12.5px;
-                font-weight: 600;
-                margin-bottom: 4px;
-                color: #334155;
-            }
-            .suite-form-control {
-                width: 100%;
-                box-sizing: border-box;
-                padding: 8px 10px;
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-                font-size: 13px;
-                font-family: inherit;
-            }
-            .suite-btn {
-                border: none;
-                border-radius: 6px;
-                padding: 7px 12px;
-                font-size: 13px;
-                font-weight: 600;
-                cursor: pointer;
-                display: inline-flex;
-                align-items: center;
-                gap: 6px;
-            }
-            .suite-btn-sm {
-                padding: 4px 8px;
-                font-size: 12px;
-            }
-            .suite-btn-primary { background: #0284c7; color: #fff; }
-            .suite-btn-secondary { background: #64748b; color: #fff; }
-            .suite-btn-success { background: #28a745; color: #fff; }
-            .suite-btn-danger { background: #dc3545; color: #fff; }
+    function crearEstructuraBaseLlamadas() {
+        if (!document.getElementById('dialog')) {
+            const dialogContainer = document.createElement('div');
+            dialogContainer.id = 'dialog';
+            document.body.appendChild(dialogContainer);
+        }
+
+        if (document.getElementById('modalRegistrosLlamadas')) return;
+
+        if (!document.getElementById('css-modal-llamadas-grid')) {
+            const estiloCSS = document.createElement('style');
+            estiloCSS.id = 'css-modal-llamadas-grid';
+            estiloCSS.innerHTML = `
+                #modalRegistrosLlamadas .table td.columna-acciones {
+                    text-align: center;
+                    white-space: nowrap;
+                }
+                #modalRegistrosLlamadas .table th {
+                    background-color: #f8f9fa;
+                    position: sticky;
+                    top: 0;
+                    z-index: 1;
+                }
+            `;
+            document.head.appendChild(estiloCSS);
+        }
+
+        const modalHTML = `
+            <div class="modal fade" id="modalRegistrosLlamadas" tabindex="-1" role="dialog" aria-labelledby="modalLabel" aria-hidden="true">
+              <div class="modal-dialog modal-lg" role="document">
+                <div class="modal-content">
+                  <div class="modal-header bg-info text-white" style="background-color: #17a2b8 !important; color: white;">
+                    <h5 class="modal-title" id="modalLabel"><span class="fa fa-phone"></span> Registros de Llamadas del Cliente</h5>
+                    <button type="button" class="close text-white" data-dismiss="modal" aria-label="Close" id="cerrarModalX" style="background:none; border:none; font-size: 1.5rem;">
+                      <span aria-hidden="true">&times;</span>
+                    </button>
+                  </div>
+                  <div class="modal-body">
+                    <div id="contenido-tabla-llamadas" class="table-responsive" style="max-height: 65vh; overflow-y: auto;">
+                        <p class="text-center text-muted">Cargando registros del cliente...</p>
+                    </div>
+                  </div>
+                  <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary btn-sm" id="cerrarModalBtn" data-dismiss="modal">Cerrar</button>
+                  </div>
+                </div>
+              </div>
+            </div>
         `;
-        document.head.appendChild(style);
-    }
+        const divContainer = document.createElement('div');
+        divContainer.innerHTML = modalHTML;
+        document.body.appendChild(divContainer);
 
-    function crearModalesLlamadas() {
-        crearEstilosModalesLlamadas();
-
-        if (!document.getElementById('suiteModalLlamadas')) {
-            const listaModal = document.createElement('div');
-            listaModal.id = 'suiteModalLlamadas';
-            listaModal.className = 'suite-modal-backdrop';
-            listaModal.innerHTML = `
-                <div class="suite-modal-card" role="dialog" aria-modal="true" aria-labelledby="suiteModalLlamadasTitulo">
-                    <div class="suite-modal-header">
-                        <h5 id="suiteModalLlamadasTitulo"><i class="fa fa-phone"></i> Registros de Llamadas &bull; Cliente #174546</h5>
-                        <button type="button" class="suite-modal-close" data-close-suite-modal="suiteModalLlamadas" aria-label="Cerrar">&times;</button>
-                    </div>
-                    <div class="suite-modal-body" id="suiteContenidoTablaLlamadas"></div>
-                    <div class="suite-modal-footer">
-                        <button type="button" class="suite-btn suite-btn-success" id="suiteBtnNuevaDesdeLista"><i class="fa fa-plus"></i> Agregar llamada</button>
-                        <button type="button" class="suite-btn suite-btn-secondary" data-close-suite-modal="suiteModalLlamadas">Cerrar</button>
-                    </div>
-                </div>
-            `;
-            document.body.appendChild(listaModal);
-
-            listaModal.addEventListener('click', (e) => {
-                if (e.target === listaModal) cerrarModalSuite('suiteModalLlamadas');
-            });
-            document.getElementById('suiteBtnNuevaDesdeLista').addEventListener('click', () => {
-                abrirModalFormLlamada(null);
-            });
-        }
-
-        if (!document.getElementById('suiteModalFormLlamada')) {
-            const formModal = document.createElement('div');
-            formModal.id = 'suiteModalFormLlamada';
-            formModal.className = 'suite-modal-backdrop';
-            formModal.style.zIndex = '2147483647';
-            formModal.innerHTML = `
-                <div class="suite-modal-card suite-modal-sm" role="dialog" aria-modal="true" aria-labelledby="suiteModalFormTitulo">
-                    <div class="suite-modal-header suite-header-success" id="suiteModalFormHeader">
-                        <h5 id="suiteModalFormTitulo"><i class="fa fa-plus"></i> Agregar Registro de Llamada</h5>
-                        <button type="button" class="suite-modal-close" data-close-suite-modal="suiteModalFormLlamada" aria-label="Cerrar">&times;</button>
-                    </div>
-                    <div class="suite-modal-body">
-                        <form id="suiteFormLlamada">
-                            <input type="hidden" id="suiteLlamadaId" value="">
-                            <div class="suite-form-group">
-                                <label for="suiteLlamadaFecha">Fecha y hora</label>
-                                <input type="text" id="suiteLlamadaFecha" class="suite-form-control" disabled>
-                            </div>
-                            <div class="suite-form-group">
-                                <label for="suiteLlamadaMotivo">Motivo de llamada</label>
-                                <select id="suiteLlamadaMotivo" class="suite-form-control" required>
-                                    <option value="">Seleccionar motivo...</option>
-                                    <option value="Seguimiento venta">Seguimiento venta</option>
-                                    <option value="Confirmación de cita">Confirmación de cita</option>
-                                    <option value="Aclaración de dudas">Aclaración de dudas</option>
-                                    <option value="Cobro">Cobro</option>
-                                    <option value="Otro">Otro</option>
-                                </select>
-                            </div>
-                            <div class="suite-form-group">
-                                <label for="suiteLlamadaComentarios">Comentarios</label>
-                                <textarea id="suiteLlamadaComentarios" class="suite-form-control" rows="4" placeholder="Ingrese los detalles de la llamada..." required></textarea>
-                            </div>
-                        </form>
-                    </div>
-                    <div class="suite-modal-footer">
-                        <button type="button" class="suite-btn suite-btn-secondary" data-close-suite-modal="suiteModalFormLlamada">Cancelar</button>
-                        <button type="button" class="suite-btn suite-btn-success" id="suiteBtnGuardarLlamada"><i class="fa fa-save"></i> Guardar</button>
-                    </div>
-                </div>
-            `;
-            document.body.appendChild(formModal);
-
-            formModal.addEventListener('click', (e) => {
-                if (e.target === formModal) cerrarModalSuite('suiteModalFormLlamada');
-            });
-
-            document.getElementById('suiteBtnGuardarLlamada').addEventListener('click', guardarFormularioLlamadaSuite);
-        }
-
-        if (!document.getElementById('suiteModalDetalleLlamada')) {
-            const detalleModal = document.createElement('div');
-            detalleModal.id = 'suiteModalDetalleLlamada';
-            detalleModal.className = 'suite-modal-backdrop';
-            detalleModal.style.zIndex = '2147483647';
-            detalleModal.innerHTML = `
-                <div class="suite-modal-card suite-modal-sm" role="dialog" aria-modal="true">
-                    <div class="suite-modal-header">
-                        <h5><i class="fa fa-eye"></i> Detalle de Llamada</h5>
-                        <button type="button" class="suite-modal-close" data-close-suite-modal="suiteModalDetalleLlamada" aria-label="Cerrar">&times;</button>
-                    </div>
-                    <div class="suite-modal-body" id="suiteContenidoDetalleLlamada"></div>
-                    <div class="suite-modal-footer">
-                        <button type="button" class="suite-btn suite-btn-secondary" data-close-suite-modal="suiteModalDetalleLlamada">Cerrar</button>
-                    </div>
-                </div>
-            `;
-            document.body.appendChild(detalleModal);
-
-            detalleModal.addEventListener('click', (e) => {
-                if (e.target === detalleModal) cerrarModalSuite('suiteModalDetalleLlamada');
-            });
-        }
-
-        document.querySelectorAll('[data-close-suite-modal]').forEach((btn) => {
-            if (btn.dataset.boundClose) return;
-            btn.dataset.boundClose = '1';
-            btn.addEventListener('click', () => {
-                cerrarModalSuite(btn.getAttribute('data-close-suite-modal'));
-            });
+        const modalEl = document.getElementById('modalRegistrosLlamadas');
+        document.getElementById('cerrarModalX')?.addEventListener('click', cerrarModalLlamadas);
+        document.getElementById('cerrarModalBtn')?.addEventListener('click', cerrarModalLlamadas);
+        modalEl?.addEventListener('click', (e) => {
+            if (e.target === modalEl) cerrarModalLlamadas();
         });
     }
 
-    function abrirModalSuite(id) {
-        const el = document.getElementById(id);
-        if (el) el.classList.add('open');
+    function mostrarModalLlamadasUI() {
+        const $ = pageWindow.jQuery;
+        if ($ && $('#modalRegistrosLlamadas').modal) {
+            $('#modalRegistrosLlamadas').modal('show');
+        } else {
+            const modalEl = document.getElementById('modalRegistrosLlamadas');
+            if (modalEl) {
+                modalEl.style.display = 'block';
+                modalEl.classList.add('show', 'in');
+                document.body.classList.add('modal-open');
+            }
+        }
     }
 
-    function cerrarModalSuite(id) {
-        const el = document.getElementById(id);
-        if (el) el.classList.remove('open');
+    function cerrarModalLlamadas() {
+        const $ = pageWindow.jQuery;
+        if ($ && $('#modalRegistrosLlamadas').modal) {
+            $('#modalRegistrosLlamadas').modal('hide');
+        } else {
+            const modalEl = document.getElementById('modalRegistrosLlamadas');
+            if (modalEl) {
+                modalEl.style.display = 'none';
+                modalEl.classList.remove('show', 'in');
+                document.body.classList.remove('modal-open');
+            }
+        }
     }
 
-    function renderizarTablaLlamadasSuite() {
-        const contenedor = document.getElementById('suiteContenidoTablaLlamadas');
-        if (!contenedor) return;
+    function obtenerClientIdDesdeVista() {
+        // 1. Directo de la ruta /clients/123 (o /clients/123/follow_ups)
+        const matchClienteUrl = window.location.pathname.match(/\/clients\/(\d+)(?:\/follow_ups)?\/?$/);
+        if (matchClienteUrl) return matchClienteUrl[1];
 
-        const registros = leerLlamadasSandbox();
-        if (registros.length === 0) {
-            contenedor.innerHTML = '<p style="text-align:center; color:#64748b; padding:18px 0;">El cliente no tiene llamadas registradas.</p>';
+        // 2. Enlaces a clientes en el DOM
+        const linksClientes = document.querySelectorAll('a[href*="/clients/"]');
+        for (const link of linksClientes) {
+            const href = link.getAttribute('href') || '';
+            const match = href.match(/\/clients\/(\d+)/);
+            if (match) return match[1];
+        }
+
+        // 3. Fallback en el HTML
+        const matchTexto = document.body.innerHTML.match(/\/clients\/(\d+)/);
+        if (matchTexto) return matchTexto[1];
+
+        return null;
+    }
+
+    async function cargarDatosLlamadasOrden() {
+        const contenedorTabla = document.getElementById('contenido-tabla-llamadas');
+        if (!contenedorTabla) return;
+
+        const clientId = obtenerClientIdDesdeVista();
+        if (!clientId) {
+            contenedorTabla.innerHTML = '<div class="alert alert-danger text-center">No se pudo identificar el ID del cliente en esta vista.</div>';
             return;
         }
 
-        const filasHtml = registros.map((reg) => `
-            <tr>
-                <td>${escaparHtml(reg.fecha)}</td>
-                <td>${escaparHtml(reg.motivo)}</td>
-                <td>${escaparHtml(reg.usuario || 'USER')}</td>
-                <td>${escaparHtml(reg.comentarios)}</td>
-                <td class="columna-acciones">
-                    <button type="button" class="suite-btn suite-btn-primary suite-btn-sm" data-ver-llamada="${reg.id}" title="Ver detalle"><i class="fa fa-eye"></i></button>
-                    <button type="button" class="suite-btn suite-btn-secondary suite-btn-sm" data-editar-llamada="${reg.id}" title="Editar registro"><i class="fa fa-edit"></i></button>
-                    <button type="button" class="suite-btn suite-btn-danger suite-btn-sm" data-eliminar-llamada="${reg.id}" title="Eliminar registro"><i class="fa fa-trash"></i></button>
-                </td>
-            </tr>
-        `).join('');
+        const datosGuardados = localStorage.getItem(`call_records_client_${clientId}`);
+        if (datosGuardados) {
+            try {
+                renderizarTablaLlamadas(JSON.parse(datosGuardados), clientId);
+                return;
+            } catch (_) {
+                localStorage.removeItem(`call_records_client_${clientId}`);
+            }
+        }
 
-        contenedor.innerHTML = `
-            <table class="suite-table">
+        contenedorTabla.innerHTML = '<p class="text-center text-muted"><i class="fa fa-spinner fa-spin"></i> Consultando registros de llamadas...</p>';
+
+        try {
+            const baseUrl = window.location.origin;
+            const response = await fetchEnPagina(`${baseUrl}/clients/${clientId}/tab?v=call_records`, {
+                method: 'GET',
+                credentials: 'same-origin',
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Accept': 'text/html, application/xhtml+xml, */*'
+                }
+            });
+
+            if (!response.ok) {
+                contenedorTabla.innerHTML = `<div class="alert alert-danger text-center">Error al conectar con el servidor (Código: ${response.status}).</div>`;
+                return;
+            }
+
+            const html = await response.text();
+            const parser = new DOMParser();
+            const docTemporal = parser.parseFromString(html, 'text/html');
+            const tabla = docTemporal.querySelector('table');
+
+            if (!tabla) {
+                contenedorTabla.innerHTML = '<div class="alert alert-warning text-center">No se encontraron registros de llamadas para el cliente.</div>';
+                return;
+            }
+
+            const filas = tabla.querySelectorAll('tr');
+            const registros = [];
+
+            filas.forEach((fila) => {
+                if (fila.querySelector('th')) return;
+                const celdas = fila.querySelectorAll('td');
+                if (celdas.length < 4) return;
+
+                const limpiarCelda = (el) => el
+                    ? el.textContent.replace(/<\/?([a-z][a-z0-9]*)\b[^>]*>/gi, '').replace(/\\n/g, '\n').replace(/\\\//g, '/').trim()
+                    : '';
+
+                const fecha = limpiarCelda(celdas[0]);
+                if (fecha === '' || fecha.toLowerCase() === 'fecha') return;
+
+                let linkDetalle = '';
+                let linkEditar = '';
+
+                if (celdas[4]) {
+                    const enlaceVer = celdas[4].querySelector('a[href*="/call_records/"]:not([href*="/edit"])');
+                    const enlaceEditar = celdas[4].querySelector('a[href*="/edit"]');
+
+                    if (enlaceVer) linkDetalle = enlaceVer.getAttribute('href').replace(/\\/g, '').trim();
+                    if (enlaceEditar) linkEditar = enlaceEditar.getAttribute('href').replace(/\\/g, '').trim();
+                }
+
+                registros.push({
+                    fecha,
+                    motivo: limpiarCelda(celdas[1]),
+                    usuario: limpiarCelda(celdas[2]),
+                    comentarios: limpiarCelda(celdas[3]),
+                    linkDetalle,
+                    linkEditar
+                });
+            });
+
+            if (registros.length > 0) {
+                localStorage.setItem(`call_records_client_${clientId}`, JSON.stringify(registros));
+                renderizarTablaLlamadas(registros, clientId);
+            } else {
+                contenedorTabla.innerHTML = '<div class="alert alert-info text-center">El cliente no tiene llamadas registradas.</div>';
+            }
+        } catch (err) {
+            console.error('[MediLab Suite] Error de red al consultar llamadas:', err);
+            contenedorTabla.innerHTML = '<div class="alert alert-danger text-center">Error de red al intentar obtener los registros.</div>';
+        }
+    }
+
+    function renderizarTablaLlamadas(registros, clientId) {
+        const contenedorTabla = document.getElementById('contenido-tabla-llamadas');
+        if (!contenedorTabla) return;
+
+        contenedorTabla.innerHTML = `
+            <table class="table table-bordered table-striped table-sm">
                 <thead>
                     <tr>
                         <th>Fecha</th>
                         <th>Motivo de Llamada</th>
                         <th>Usuario</th>
                         <th>Comentarios</th>
-                        <th style="text-align:center; width:125px;">Acciones</th>
+                        <th style="text-align: center; width: 110px;">Acciones</th>
                     </tr>
                 </thead>
-                <tbody>${filasHtml}</tbody>
+                <tbody id="cuerpo-tabla-llamadas"></tbody>
             </table>
         `;
 
-        contenedor.querySelectorAll('[data-ver-llamada]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                const id = Number(btn.getAttribute('data-ver-llamada'));
-                const reg = leerLlamadasSandbox().find((l) => Number(l.id) === id);
-                if (!reg) return;
-                document.getElementById('suiteContenidoDetalleLlamada').innerHTML = `
-                    <p style="margin:0 0 8px 0;"><b>Fecha:</b> ${escaparHtml(reg.fecha)}</p>
-                    <p style="margin:0 0 8px 0;"><b>Motivo:</b> ${escaparHtml(reg.motivo)}</p>
-                    <p style="margin:0 0 8px 0;"><b>Usuario:</b> ${escaparHtml(reg.usuario || 'USER')}</p>
-                    <p style="margin:0;"><b>Comentarios:</b><br>${escaparHtml(reg.comentarios)}</p>
-                `;
-                abrirModalSuite('suiteModalDetalleLlamada');
-            });
-        });
+        const tbody = document.getElementById('cuerpo-tabla-llamadas');
 
-        contenedor.querySelectorAll('[data-editar-llamada]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                const id = Number(btn.getAttribute('data-editar-llamada'));
-                const reg = leerLlamadasSandbox().find((l) => Number(l.id) === id);
-                if (reg) abrirModalFormLlamada(reg);
-            });
-        });
+        registros.forEach((reg) => {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td>${escaparHtml(reg.fecha)}</td>
+                <td>${escaparHtml(reg.motivo)}</td>
+                <td>${escaparHtml(reg.usuario)}</td>
+                <td>${escaparHtml(reg.comentarios)}</td>
+                <td class="columna-acciones" style="text-align: center;"></td>
+            `;
 
-        contenedor.querySelectorAll('[data-eliminar-llamada]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                const id = Number(btn.getAttribute('data-eliminar-llamada'));
-                if (!confirm('¿Eliminar este registro de llamada?')) return;
-                const nuevaLista = leerLlamadasSandbox().filter((l) => Number(l.id) !== id);
-                guardarLlamadasSandbox(nuevaLista);
-                renderizarTablaLlamadasSuite();
-            });
+            const tdAcciones = tr.querySelector('.columna-acciones');
+
+            if (reg.linkDetalle) {
+                const btnVer = document.createElement('button');
+                btnVer.type = 'button';
+                btnVer.className = 'btn btn-primary btn-sm mr-1';
+                btnVer.style.marginRight = '4px';
+                btnVer.title = 'Ver detalle completo';
+                btnVer.innerHTML = '<i class="fa fa-eye"></i>';
+                btnVer.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    cargarYMostrarModalDetalle(reg.linkDetalle, clientId);
+                });
+                tdAcciones.appendChild(btnVer);
+            }
+
+            if (reg.linkEditar) {
+                const btnEditar = document.createElement('button');
+                btnEditar.type = 'button';
+                btnEditar.className = 'btn btn-secondary btn-sm';
+                btnEditar.title = 'Editar registro';
+                btnEditar.innerHTML = '<i class="fa fa-edit"></i>';
+                btnEditar.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    cargarYMostrarModalDetalle(reg.linkEditar, clientId);
+                });
+                tdAcciones.appendChild(btnEditar);
+            }
+
+            tbody.appendChild(tr);
         });
     }
 
-    function abrirModalFormLlamada(registroExistente) {
-        crearModalesLlamadas();
-        const titulo = document.getElementById('suiteModalFormTitulo');
-        const header = document.getElementById('suiteModalFormHeader');
-        const inputId = document.getElementById('suiteLlamadaId');
-        const inputFecha = document.getElementById('suiteLlamadaFecha');
-        const inputMotivo = document.getElementById('suiteLlamadaMotivo');
-        const inputComentarios = document.getElementById('suiteLlamadaComentarios');
+    async function cargarYMostrarModalDetalle(urlDetalle, clientId) {
+        const baseUrl = window.location.origin;
+        const rutaLimpia = urlDetalle.replace(/["']/g, '').trim();
+        const urlCompleta = rutaLimpia.startsWith('http') ? rutaLimpia : `${baseUrl}${rutaLimpia}`;
 
-        if (registroExistente) {
-            titulo.innerHTML = '<i class="fa fa-edit"></i> Editar Registro de Llamada';
-            header.classList.remove('suite-header-success');
-            inputId.value = String(registroExistente.id);
-            inputFecha.value = registroExistente.fecha || formatearFechaActualLlamada();
-            inputMotivo.value = registroExistente.motivo || 'Otro';
-            inputComentarios.value = registroExistente.comentarios || '';
-        } else {
-            titulo.innerHTML = '<i class="fa fa-plus"></i> Agregar Registro de Llamada';
-            header.classList.add('suite-header-success');
-            inputId.value = '';
-            inputFecha.value = formatearFechaActualLlamada();
-            inputMotivo.value = '';
-            inputComentarios.value = '';
+        try {
+            const response = await fetchEnPagina(urlCompleta, {
+                method: 'GET',
+                credentials: 'same-origin',
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Accept': 'text/javascript, application/javascript, application/ecmascript, application/x-ecmascript, */*; q=0.01'
+                }
+            });
+
+            if (!response.ok) {
+                alert('Error al obtener la información (Código: ' + response.status + ')');
+                return;
+            }
+
+            const jsCode = await response.text();
+            ejecutarScriptEnPagina(jsCode);
+
+            setTimeout(() => {
+                const dialogEl = document.getElementById('dialog');
+                if (dialogEl) {
+                    dialogEl.style.zIndex = '2147483647';
+                    const modalContent = dialogEl.querySelector('.modal');
+                    if (modalContent) {
+                        modalContent.style.zIndex = '2147483647';
+                    }
+                }
+
+                const backdrops = document.querySelectorAll('.modal-backdrop');
+                if (backdrops.length > 1) {
+                    backdrops[backdrops.length - 1].style.zIndex = '2147483646';
+                }
+
+                configurarInterceptorFormularioModal(clientId);
+            }, 50);
+        } catch (err) {
+            console.error('[MediLab Suite] Error al procesar modal de detalle:', err);
+            alert('Hubo un error al procesar la acción.');
         }
-
-        abrirModalSuite('suiteModalFormLlamada');
     }
 
-    function guardarFormularioLlamadaSuite() {
-        const idStr = document.getElementById('suiteLlamadaId').value.trim();
-        const fecha = document.getElementById('suiteLlamadaFecha').value.trim();
-        const motivo = document.getElementById('suiteLlamadaMotivo').value.trim();
-        const comentarios = document.getElementById('suiteLlamadaComentarios').value.trim();
-
-        if (!motivo || !comentarios) {
-            alert('Por favor completa todos los campos del registro de llamada.');
+    async function abrirModalAgregarLlamada() {
+        const clientId = obtenerClientIdDesdeVista();
+        if (!clientId) {
+            alert('No se pudo identificar el ID del cliente en esta vista para asociar la llamada.');
             return;
         }
 
-        const lista = leerLlamadasSandbox();
-        if (idStr) {
-            const idNum = Number(idStr);
-            const idx = lista.findIndex((item) => Number(item.id) === idNum);
-            if (idx !== -1) {
-                lista[idx] = { ...lista[idx], motivo, comentarios };
-            }
-        } else {
-            const nuevoId = lista.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0) + 1;
-            lista.unshift({
-                id: nuevoId,
-                fecha,
-                motivo,
-                usuario: 'USER',
-                comentarios
+        try {
+            const baseUrl = window.location.origin;
+            const response = await fetchEnPagina(`${baseUrl}/clients/${clientId}/call_records/new`, {
+                method: 'GET',
+                credentials: 'same-origin',
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Accept': 'text/javascript, application/javascript, application/ecmascript, application/x-ecmascript, */*; q=0.01'
+                }
             });
-        }
 
-        guardarLlamadasSandbox(lista);
-        cerrarModalSuite('suiteModalFormLlamada');
-        renderizarTablaLlamadasSuite();
+            if (!response.ok) {
+                alert(`Error al cargar el formulario de llamadas (Código: ${response.status})`);
+                return;
+            }
+
+            const jsCode = await response.text();
+            ejecutarScriptEnPagina(jsCode);
+            configurarInterceptorFormularioModal(clientId);
+        } catch (err) {
+            console.error('[MediLab Suite] Error al cargar formulario de llamadas:', err);
+            alert('Hubo un error al procesar el formulario de llamadas.');
+        }
+    }
+
+    function configurarInterceptorFormularioModal(clientId) {
+        setTimeout(() => {
+            const dialogEl = document.getElementById('dialog');
+            if (!dialogEl) return;
+
+            const formulario = dialogEl.querySelector('form');
+            if (!formulario || formulario.dataset.tmIntercepted === 'true') return;
+            formulario.dataset.tmIntercepted = 'true';
+
+            formulario.addEventListener('submit', async function (e) {
+                e.preventDefault();
+
+                const baseUrl = window.location.origin;
+                const formData = new FormData(formulario);
+                const actionAttr = formulario.getAttribute('action') || `/clients/${clientId}/call_records`;
+                const urlAccion = actionAttr.startsWith('http') ? actionAttr : `${baseUrl}${actionAttr}`;
+
+                let metodoHttp = 'POST';
+                const inputMethod = formulario.querySelector('input[name="_method"]');
+                if (inputMethod && inputMethod.value) {
+                    metodoHttp = inputMethod.value.toUpperCase();
+                } else if (formulario.method) {
+                    metodoHttp = formulario.method.toUpperCase();
+                }
+
+                const btnSubmit = formulario.querySelector('button[type="submit"], input[type="submit"]');
+                if (btnSubmit) btnSubmit.disabled = true;
+
+                try {
+                    const csrfToken = obtenerCsrfToken();
+                    const headers = {
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'Accept': 'text/javascript, application/javascript, application/ecmascript, application/x-ecmascript, */*; q=0.01'
+                    };
+                    if (csrfToken) {
+                        headers['X-CSRF-Token'] = csrfToken;
+                    }
+
+                    const response = await fetchEnPagina(urlAccion, {
+                        method: metodoHttp,
+                        credentials: 'same-origin',
+                        headers,
+                        body: formData
+                    });
+
+                    if ((response.status >= 200 && response.status < 300) || response.status === 422 || response.status === 500) {
+                        const $ = pageWindow.jQuery;
+                        if ($ && $('#dialog .modal').modal) {
+                            $('#dialog .modal').modal('hide');
+                        } else {
+                            const modalEl = document.querySelector('#dialog .modal');
+                            if (modalEl) {
+                                modalEl.style.display = 'none';
+                                modalEl.classList.remove('show', 'in');
+                                document.body.classList.remove('modal-open');
+                            }
+                        }
+
+                        document.querySelectorAll('.modal-backdrop').forEach((el) => el.remove());
+                        localStorage.removeItem(`call_records_client_${clientId}`);
+                        dialogEl.innerHTML = '';
+
+                        window.location.reload();
+                    } else {
+                        alert('Hubo un error al guardar los cambios (Código: ' + response.status + ')');
+                        if (btnSubmit) btnSubmit.disabled = false;
+                    }
+                } catch (err) {
+                    console.error('[MediLab Suite] Error de red al guardar llamada:', err);
+                    alert('Error de red al intentar guardar los cambios.');
+                    if (btnSubmit) btnSubmit.disabled = false;
+                }
+            });
+        }, 100);
     }
 
     function inicializarModuloLlamadas() {
-        crearModalesLlamadas();
+        crearEstructuraBaseLlamadas();
 
         window.addEventListener('tm-ver-llamadas', () => {
-            crearModalesLlamadas();
-            renderizarTablaLlamadasSuite();
-            abrirModalSuite('suiteModalLlamadas');
+            crearEstructuraBaseLlamadas();
+            mostrarModalLlamadasUI();
+            cargarDatosLlamadasOrden();
         });
 
         window.addEventListener('tm-agregar-llamada', () => {
-            abrirModalFormLlamada(null);
+            crearEstructuraBaseLlamadas();
+            abrirModalAgregarLlamada();
         });
     }
 
@@ -1491,5 +1509,8 @@
         inicializarModuloLlamadas();
         inicializarModuloModoOscuro();
         window.dispatchEvent(new CustomEvent('medilab-suite-ready'));
+        if (pageWindow !== window) {
+            pageWindow.dispatchEvent(new CustomEvent('medilab-suite-ready'));
+        }
     });
 })();
